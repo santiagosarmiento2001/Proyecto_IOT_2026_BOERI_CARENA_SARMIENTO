@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>SCADA PLC - Panel de Control</title>
+
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+    body {
+        font-family: 'Segoe UI', Arial, sans-serif;
+        background-color: #1a1a24;
+        color: #eaeaea;
+        margin: 0;
+        padding: 20px;
+    }
+    
+    h1 {
+        text-align: center;
+        color: #00f2fe;
+        margin-bottom: 5px;
+        text-transform: uppercase;
+        letter-spacing: 2px;
+        font-size: 24px;
+    }
+    
+    .status-bar {
+        text-align: center;
+        margin-bottom: 25px;
+        font-size: 1.1em;
+        background: #252533;
+        padding: 8px;
+        border-radius: 4px;
+        max-width: 400px;
+        margin-left: auto;
+        margin-right: auto;
+        border: 1px solid #33334c;
+    }
+
+    /* Contenedor SCADA Grid */
+    .scada-container {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 20px;
+        max-width: 1300px;
+        margin: 0 auto;
+    }
+
+    /* Paneles de Instrumentación */
+    .panel {
+        background-color: #222230;
+        border: 1px solid #33334c;
+        border-radius: 8px;
+        padding: 20px;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+    }
+    
+    .panel h2 {
+        margin-top: 0;
+        border-bottom: 2px solid #00f2fe;
+        padding-bottom: 8px;
+        color: #00f2fe;
+        font-size: 1.25em;
+        text-transform: uppercase;
+    }
+
+    /* Visualización de Variables numéricas */
+    .display-valores {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 12px;
+        margin-bottom: 15px;
+    }
+    
+    .valor-caja {
+        background: #151522;
+        padding: 12px 5px;
+        border-radius: 6px;
+        text-align: center;
+        border-left: 4px solid #00f2fe;
+    }
+    .valor-caja.presion { border-left-color: #4facfe; }
+    .valor-caja.temperatura { border-left-color: #ff6b6b; }
+    
+    .valor-caja span { display: block; font-size: 0.85em; color: #aaa; margin-bottom: 5px;}
+    .valor-caja .valor { font-size: 1.7em; font-family: monospace; font-weight: bold; color: #fff; }
+
+    /* Gráficos */
+    .chart-wrapper {
+        position: relative;
+        height: 160px;
+        width: 100%;
+        margin-top: 5px;
+        margin-bottom: 15px;
+    }
+    
+    /* Items de Estado (Luces Piloto) */
+    .status-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #151522;
+        padding: 12px 15px;
+        border-radius: 6px;
+        margin-bottom: 10px;
+    }
+    
+    .led {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        background-color: #3a3a47;
+        box-shadow: inset 0 0 5px rgba(0,0,0,0.8);
+        transition: all 0.3s ease;
+    }
+    
+    /* Dinámicos desde JS */
+    .led-rojo { background-color: #ff0055; box-shadow: 0 0 12px #ff0055; }
+    .led-verde { background-color: #00ff66; box-shadow: 0 0 10px #00ff66; }
+
+    /* Subtítulos de secciones internas */
+    .sub-seccion {
+        font-size: 0.9em;
+        color: #888;
+        text-transform: uppercase;
+        margin: 15px 0 8px 0;
+        display: block;
+        letter-spacing: 1px;
+    }
+
+    /* Interruptores / Switches de Control */
+    .control-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #151522;
+        padding: 15px;
+        border-radius: 6px;
+        margin-bottom: 12px;
+    }
+    
+    .switch {
+        position: relative;
+        display: inline-block;
+        width: 52px;
+        height: 28px;
+    }
+    
+    .switch input { opacity: 0; width: 0; height: 0; }
+    
+    .slider {
+        position: absolute;
+        cursor: pointer;
+        top: 0; left: 0; right: 0; bottom: 0;
+        background-color: #3e3e56;
+        transition: .4s;
+        border-radius: 34px;
+    }
+    
+    .slider:before {
+        position: absolute;
+        content: "";
+        height: 20px; width: 20px;
+        left: 4px; bottom: 4px;
+        background-color: white;
+        transition: .4s;
+        border-radius: 50%;
+    }
+    
+    input:checked + .slider { background-color: #00f2fe; }
+    input:checked + .slider:before { transform: translateX(24px); }
+
+    /* Animación de alarma */
+    @keyframes alarma {
+        0% { opacity: 1; box-shadow: 0 0 14px #ff9f43; background: #ff9f43; }
+        50% { opacity: 0.3; box-shadow: 0 0 3px #ff9f43; background: #ff0055; }
+        100% { opacity: 1; box-shadow: 0 0 14px #ff9f43; background: #ff9f43; }
+    }
+</style>
+</head>
+
+<body>
+
+    <h1>SCADA PLC - Panel de Control General</h1>
+    
+    <div class="status-bar">
+        Estado MQTT: <span id="st" style="color: orange; font-weight: bold;">Conectando...</span>
+    </div>
+
+    <div class="scada-container">
+        
+        <div class="panel">
+            <h2>Mandos de Control</h2>
+            <p style="color: #aaa; font-size: 0.9em; margin-top: 0; margin-bottom: 20px;">
+                Desplace los interruptores para conmutar las salidas binarias del PLC:
+            </p>
+            
+            <div class="control-row">
+                <div>
+                    <strong style="color: #00f2fe;">Válvula de Agua</strong>
+                    <div style="font-size:0.8em; color:#888;">Línea de Alimentación</div>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="swAgua" onchange="enviarComandoConFeedback('PLC/CONTROL/AGUA', this.checked, 'ledAgua', 'txtAgua')">
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div class="control-row">
+                <div>
+                    <strong style="color: #4facfe;">Válvula de Presión</strong>
+                    <div style="font-size:0.8em; color:#888;">Línea de Alivio</div>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="swPresion" onchange="enviarComandoConFeedback('PLC/CONTROL/PRESION', this.checked, 'ledPresion', 'txtPresion')">
+                    <span class="slider"></span>
+                </label>
+            </div>
+        </div>
+
+        <div class="panel">
+            <h2>Estados de Planta</h2>
+            
+            <span class="sub-seccion">Retorno de Actuadores</span>
+            <div class="status-item">
+                <span>Válvula Agua (Feedback)</span>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span id="txtAgua" style="font-size: 0.9em; font-weight: bold; color: red;">CERRADA</span>
+                    <div id="ledAgua" class="led led-rojo"></div>
+                </div>
+            </div>
+            
+            <div class="status-item">
+                <span>Válvula Presión (Feedback)</span>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span id="txtPresion" style="font-size: 0.9em; font-weight: bold; color: red;">CERRADA</span>
+                    <div id="ledPresion" class="led led-rojo"></div>
+                </div>
+            </div>
+
+            <span class="sub-seccion" style="color: #ff4a4a;">Panel de Seguridad</span>
+            <div class="status-item">
+                <span>Alarma Nivel Agua</span>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span id="txtAlarmaNivel" style="font-size: 0.9em; font-weight: bold; color: #00ff66;">NORMAL</span>
+                    <div id="ledAlarmaNivel" class="led led-verde"></div>
+                </div>
+            </div>
+
+            <div class="status-item">
+                <span>Alarma Presión</span>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span id="txtAlarmaPresion" style="font-size: 0.9em; font-weight: bold; color: #00ff66;">NORMAL</span>
+                    <div id="ledAlarmaPresion" class="led led-verde"></div>
+                </div>
+            </div>
+
+            <div class="status-item">
+                <span>Alarma Temperatura</span>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span id="txtAlarmaTemp" style="font-size: 0.9em; font-weight: bold; color: #00ff66;">NORMAL</span>
+                    <div id="ledAlarmaTemp" class="led led-verde"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="panel">
+            <h2>Variables de Proceso</h2>
+            
+            <div class="display-valores">
+                <div class="valor-caja">
+                    <span>Nivel Agua</span>
+                    <div id="vNivel" class="valor">--</div>
+                </div>
+                <div class="valor-caja presion">
+                    <span>Presión</span>
+                    <div id="vPresion" class="valor">--</div>
+                </div>
+                <div class="valor-caja temperatura">
+                    <span>Temp.</span>
+                    <div id="vTemp" class="valor">--</div>
+                </div>
+            </div>
+            
+            <div style="font-size: 0.85em; color: #aaa; margin-top: 10px;">Histórico Presión:</div>
+            <div class="chart-wrapper">
+                <canvas id="grafPresion"></canvas>
+            </div>
+            
+            <div style="font-size: 0.85em; color: #aaa;">Histórico Temperatura:</div>
+            <div class="chart-wrapper">
+                <canvas id="grafTemp"></canvas>
+            </div>
+        </div>
+
+    </div>
+
+<script>
+const url = "wss://a2444fa51db3463abad6df5941e26462.s1.eu.hivemq.cloud:8884/mqtt";
+
+const opts = {
+    username: "Santi01",
+    password: "43298762Sa*",
+    clientId: "web_" + Math.random().toString(16).slice(2,8)
+};
+
+const c = mqtt.connect(url, opts);
+
+c.on("connect", ()=>{
+    st.innerHTML = "🟢 Conectado";
+    st.style.color = "#00ff66";
+
+    c.subscribe("PLC/SENSORES/NIVELDEAGUA");
+    c.subscribe("PLC/SENSORES/PRESION");
+    c.subscribe("PLC/SENSORES/TEMPERATURA");
+
+    c.subscribe("PLC/VALVULA/AGUA");
+    c.subscribe("PLC/VALVULA/PRESION");
+
+    c.subscribe("PLC/ALARMAS/PRESION");
+    c.subscribe("PLC/ALARMAS/NIVELDEAGUA");
+    c.subscribe("PLC/ALARMAS/NIVELDETEMPERATURA");
+});
+
+c.on("error",(err)=>{
+    st.innerHTML = "🔴 Error";
+    st.style.color = "#ff0055";
+    console.log(err);
+});
+
+function enviarComandoConFeedback(topic, bEstado, idLed, idTxt){
+    const valorString = bEstado ? 'true' : 'false';
+    
+    const led = document.getElementById(idLed);
+    const txt = document.getElementById(idTxt);
+    
+    if(bEstado) {
+        led.className = "led led-verde";
+        txt.innerHTML = "ABIERTA";
+        txt.style.color = "#00ff66";
+    } else {
+        led.className = "led led-rojo";
+        txt.innerHTML = "CERRADA";
+        txt.style.color = "#ff0055";
+    }
+
+    if(c && c.connected){
+        c.publish(topic, valorString, { qos: 1 }, (err) => {
+            if(err){
+                console.error("Error enviando comando a " + topic, err);
+            } else {
+                console.log("Comando enviado: " + topic + " -> " + valorString);
+            }
+        });
+    } else {
+        alert("No estás conectado al broker MQTT.");
+    }
+}
+
+function crearGrafico(id, nombre, colorLinea){
+    return new Chart(
+        document.getElementById(id),
+        {
+            type:'line',
+            data:{
+                labels:[],
+                datasets:[{
+                    label:nombre,
+                    data:[],
+                    borderColor: colorLinea,
+                    backgroundColor: colorLinea + '15',
+                    borderWidth:2,
+                    tension:0.3,
+                    fill: true
+                }]
+            },
+            options:{
+                animation:false,
+                responsive:true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: { display: false }
+                },
+                scales: {
+                    y: { grid: { color: '#2d2d3f' }, ticks: { color: '#aaa', font: { size: 10 } } },
+                    x: { grid: { display: false }, ticks: { color: '#aaa', font: { size: 9 } } }
+                }
+            }
+        }
+    );
+}
+
+// INICIALIZACIÓN SÓLO DE LOS DOS GRÁFICOS RESTANTES
+const chPresion = crearGrafico("grafPresion", "Presión", "#4facfe");
+const chTemp = crearGrafico("grafTemp", "Temperatura", "#ff6b6b");
+
+function agregarDato(grafico,valor){
+    const hora = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'});
+
+    grafico.data.labels.push(hora);
+    grafico.data.datasets[0].data.push(valor);
+
+    if(grafico.data.labels.length > 20){
+        grafico.data.labels.shift();
+        grafico.data.datasets[0].data.shift();
+    }
+
+    grafico.update();
+}
+
+function actualizarLed(idLed, idTxt, idSwitch, estado){
+    const led = document.getElementById(idLed);
+    const txt = document.getElementById(idTxt);
+    const sw = document.getElementById(idSwitch);
+
+    if(estado=="on" || estado=="true" || estado=="1"){
+        led.className = "led led-verde";
+        txt.innerHTML="ABIERTA";
+        txt.style.color="#00ff66";
+        if(sw) sw.checked = true;
+    }
+    else{
+        led.className = "led led-rojo";
+        txt.innerHTML="CERRADA";
+        txt.style.color="#ff0055";
+        if(sw) sw.checked = false;
+    }
+}
+
+function actualizarAlarma(idLed,idTxt,estado){
+    const led = document.getElementById(idLed);
+    const txt = document.getElementById(idTxt);
+
+    if(estado=="on" || estado=="true" || estado=="1"){
+        led.className = "led";
+        led.style.animation = "alarma 1s infinite";
+        txt.innerHTML="ALARMA";
+        txt.style.color="#ff0055";
+    }
+    else{
+        led.className = "led led-verde";
+        led.style.animation = "none";
+        txt.innerHTML="NORMAL";
+        txt.style.color="#00ff66";
+    }
+}
+
+c.on("message",(topic,msg)=>{
+    const mensaje = msg.toString().trim().toLowerCase();
+
+    if(topic=="PLC/SENSORES/NIVELDEAGUA"){
+        const valor = parseFloat(mensaje);
+        vNivel.innerHTML = valor;
+        // SE ELIMINÓ LA FUNCIÓN agregarDato PARA chNivel
+    }
+    else if(topic=="PLC/SENSORES/PRESION"){
+        const valor = parseFloat(mensaje);
+        vPresion.innerHTML = valor;
+        agregarDato(chPresion, valor);
+    }
+    else if(topic=="PLC/SENSORES/TEMPERATURA"){
+        const valor = parseFloat(mensaje);
+        vTemp.innerHTML = valor + " °C";
+        agregarDato(chTemp, valor);
+    }
+    else if(topic=="PLC/VALVULA/AGUA"){
+        actualizarLed("ledAgua", "txtAgua", "swAgua", mensaje);
+    }
+    else if(topic=="PLC/VALVULA/PRESION"){
+        actualizarLed("ledPresion", "txtPresion", "swPresion", mensaje);
+    }
+    else if(topic=="PLC/ALARMAS/PRESION"){
+        actualizarAlarma("ledAlarmaPresion","txtAlarmaPresion",mensaje);
+    }
+    else if(topic=="PLC/ALARMAS/NIVELDEAGUA"){
+        actualizarAlarma("ledAlarmaNivel","txtAlarmaNivel",mensaje);
+    }
+    else if(topic=="PLC/ALARMAS/NIVELDETEMPERATURA"){
+        actualizarAlarma("ledAlarmaTemp","txtAlarmaTemp",mensaje);
+    }
+});
+</script>
+
+</body>
+</html>
